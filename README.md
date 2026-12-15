@@ -61,16 +61,27 @@ Each core runs an independent event loop with its own TCP listener and connectio
 | Document | Description |
 |----------|-------------|
 | [Architecture](docs/architecture.md) | Thread-per-core design, io_uring, CPU pinning, request lifecycle |
+| [Performance Report](docs/performance.md) | GMF vs tonic, tonic + tower and grpc-go: results and why |
 | [Benchmarking](docs/benchmarking.md) | How to benchmark with `ghz` and criterion |
 | [Development](docs/development.md) | Building, testing, Docker setup |
 | [Platform Notes](docs/platforms.md) | Linux vs macOS differences, Docker IPv6 |
 
 ## Performance
 
-GMF's architecture is designed to outperform work-stealing runtimes on dedicated multi-core
-Linux servers by eliminating shared task queues and lock contention, leveraging io_uring
-syscall batching (monoio/glommio runtimes), and maintaining CPU cache locality through
-core pinning. The advantage grows with core count and hardware isolation.
+On a 2-core Linux budget with a unary hello-world handler, and with enough client connections
+to spread over the cores, GMF serves about **2.1× the requests of `tonic::transport::Server` at
+2.4× less CPU per request**:
+
+| 4 client connections | GMF (tokio) | GMF (monoio) | tonic | grpc-go |
+|---|---|---|---|---|
+| Requests/s | 338,436 | 327,136 | 158,668 | 160,342 |
+| CPU per request | 5.7 µs | 5.4 µs | 13.9 µs | 13.7 µs |
+
+Most of the gain comes from never moving work between cores, not from io_uring: stock tonic
+run as one pinned current-thread runtime per core closes 73–94% of the CPU-per-request gap. A single HTTP/2
+connection is served by a single core, which matters because gRPC clients usually multiplex
+over few connections. The [Performance Report](docs/performance.md) has the method, the full
+results, the reasons, and the cases where GMF is not faster.
 
 See [Benchmarking](docs/benchmarking.md) for how to run your own benchmarks and
 [Architecture](docs/architecture.md) for a deep dive into why thread-per-core scales better.
