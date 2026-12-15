@@ -33,6 +33,15 @@ path = "src/helloworld-tonic/server.rs"
 name = "helloworld-tonic-client"
 path = "src/helloworld-tonic/client.rs"
 
+[[bin]]
+name = "helloworld-tonic-tower-server"
+path = "src/helloworld-tower/tonic_tower_server.rs"
+
+[[bin]]
+name = "helloworld-gmf-tower-server"
+path = "src/helloworld-tower/gmf_tower_server.rs"
+required-features = ["gmf-tokio"]
+
 [[bench]]
 name = "benchmark"
 harness = false
@@ -43,6 +52,7 @@ tonic = { version = "0.14", features = ["transport"] }
 tonic-prost = "0.14"
 prost = "0.14"
 tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["limit", "load-shed"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [build-dependencies]

@@ -1,0 +1,110 @@
+name: Framework comparison
+
+# GMF (monoio / tokio thread-per-core) vs tonic, tonic + tower, and grpc-go,
+# all on the same Linux runner with the same number of server cores.
+on:
+  workflow_dispatch:
+    inputs:
+      connections:
+        description: 'Comma-separated client HTTP/2 connection counts'
+        default: '1,2,4,16,64'
+        type: string
+      duration:
+        description: 'Seconds per measured run'
+        default: '8'
+        type: string
+      reps:
+        description: 'Repetitions per data point (median is reported)'
+        default: '3'
+        type: string
+  pull_request:
+    paths:
+      - 'bench/compare/**'
+      - '.github/workflows/compare.yml'
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install protoc, strace, ghz
+        run: |
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler strace nghttp2-client
+          curl -sSL https://github.com/bojand/ghz/releases/download/v0.121.0/ghz-linux-x86_64.tar.gz \
+            | sudo tar xz -C /usr/local/bin ghz
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: compare-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: compare-${{ runner.os }}-
+
+      - name: Build Rust servers (release)
+        run: |
+          cargo build --release -p examples --bin helloworld-gmf-server
+          cargo build --release -p examples --no-default-features --features gmf-tokio \
+            --bin helloworld-gmf-tokio-server --bin helloworld-gmf-tower-server \
+            --bin helloworld-tonic-server --bin helloworld-tonic-tower-server
+
+      - name: Check the glommio backend still compiles
+        run: cargo check -p gmf --no-default-features --features glommio-runtime
+
+      - name: Build grpc-go server
+        run: |
+          git clone --depth 1 --branch v1.67.1 https://github.com/grpc/grpc-go /tmp/grpc-go
+          mkdir -p /tmp/grpc-go/examples/helloworld/bench_server
+          cp bench/compare/go-greeter/main.go /tmp/grpc-go/examples/helloworld/bench_server/
+          (cd /tmp/grpc-go/examples && go build -o "$GITHUB_WORKSPACE/greeter-go" ./helloworld/bench_server)
+
+      - name: Record machine
+        run: |
+          mkdir -p bench-results
+          {
+            echo "kernel:       $(uname -r)"
+            echo "cpus:         $(nproc)"
+            echo "cpu model:    $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs)"
+            echo "threads/core: $(lscpu | awk -F: '/Thread\(s\) per core/ {gsub(/ /,"",$2); print $2}')"
+            echo "io_uring_disabled sysctl: $(cat /proc/sys/kernel/io_uring_disabled 2>/dev/null || echo n/a)"
+            echo "rustc:        $(rustc --version)"
+            echo "go:           $(go version)"
+            echo "h2load:       $(h2load --version | head -1)"
+            echo "server cpus:  0,1   client (ghz) cpus: 2,3"
+          } | tee bench-results/env.txt
+
+      - name: Correctness probes
+        run: python3 bench/compare/compare.py probes
+
+      - name: Throughput / latency sweep
+        if: always()
+        run: |
+          python3 bench/compare/compare.py sweep \
+            --connections "${{ inputs.connections || '1,2,4,16,64' }}" \
+            --duration-s "${{ inputs.duration || '8' }}" \
+            --reps "${{ inputs.reps || '3' }}"
+
+      - name: Syscall profile
+        if: always()
+        run: python3 bench/compare/compare.py syscalls
+
+      - name: Report
+        if: always()
+        run: |
+          python3 bench/compare/report.py bench-results | tee bench-results/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: comparison-results
+          path: bench-results/
