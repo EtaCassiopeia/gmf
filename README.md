@@ -77,7 +77,8 @@ to spread over the cores, GMF serves about **2.1× the requests of `tonic::trans
 | Requests/s | 338,436 | 327,136 | 158,668 | 160,342 |
 | CPU per request | 5.7 µs | 5.4 µs | 13.9 µs | 13.7 µs |
 
-Most of the gain comes from never moving work between cores, not from io_uring. A single HTTP/2
+Most of the gain comes from never moving work between cores, not from io_uring: stock tonic
+run as one pinned current-thread runtime per core closes 73–94% of the CPU-per-request gap. A single HTTP/2
 connection is served by a single core, which matters because gRPC clients usually multiplex
 over few connections. The [Performance Report](docs/performance.md) has the method, the full
 results, the reasons, and the cases where GMF is not faster.

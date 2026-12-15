@@ -17,6 +17,7 @@ On a 2-core budget, with a trivial unary handler:
 
 - With enough client connections, GMF serves **~2.1× tonic's throughput at ~2.4× less CPU per request**.
 - The gain comes from **thread-per-core scheduling, not from io_uring**: GMF on tokio/epoll is as fast as GMF on monoio/io_uring.
+- **Most of the gain is the topology, not GMF's transport.** Running stock `tonic::transport::Server` on one pinned current-thread runtime per core closes 73–94% of the CPU-per-request gap to GMF (see [Topology or transport?](#topology-or-transport)).
 - **One HTTP/2 connection is served by one core.** GMF still beat tonic on one connection here, but it used only 0.75 of its 2 cores.
 - tower middleware (LoadShed + ConcurrencyLimit + Timeout) costs tonic **3–5%**.
 
@@ -42,6 +43,7 @@ Servers compared:
 | `tonic` | `tonic::transport::Server` on the multi-threaded tokio runtime |
 | `tonic+tower` | the same, with `LoadShed`, a global `ConcurrencyLimit(4096)` and a 5 s timeout |
 | `grpc-go` | `google.golang.org/grpc` v1.67.1 with the same handler |
+| `tonic-per-core` | unmodified `tonic::transport::Server`, one copy per core: a pinned thread with a current-thread tokio runtime and its own `SO_REUSEPORT` listener, fed through `serve_with_incoming` (added in a later run, see [Topology or transport?](#topology-or-transport)) |
 
 Two harness choices matter for the results:
 
@@ -137,9 +139,40 @@ sequenceDiagram
 
 **3. No contended cache lines.** A task that moves between cores takes its waker, its reference counts and the connection's buffers with it, and the cache lines holding them move between cores too. On one core they stay in that core's L1/L2. This does not show up as a syscall, but it is part of the CPU-per-request gap (5.4 µs vs 13.9 µs at 4 connections).
 
-**4. Less machinery per request.** `tonic::transport::Server` wraps each service in its own layers: gRPC timeout parsing, error recovery and per-connection service clones. GMF hands the tonic service straight to hyper. So part of the gap is GMF's thinner transport rather than thread-per-core itself. Isolating that part would need tonic's server on one current-thread runtime per core, which this report does not include.
+**4. Less machinery per request.** `tonic::transport::Server` wraps each service in its own layers: gRPC timeout parsing, error recovery and per-connection service clones. GMF hands the tonic service straight to hyper. This accounts for the smaller part of the gap; see the next section.
 
 **What io_uring adds.** monoio cuts syscalls from 0.58 to 0.38 per request compared with GMF on tokio: reads, writes and accepts are submitted and reaped through `io_uring_enter`. But CPU per request is the same (4.97 vs 5.11 µs at 1 connection), so syscalls were not the bottleneck in this test. monoio-compat also copies data between hyper's borrowed buffers and io_uring's owned buffers, which gives back part of the saving. io_uring should matter more with larger payloads, more connections per core, or features GMF does not use yet (registered buffers, multishot receive, `SQPOLL`).
+
+## Topology or transport?
+
+GMF changes two things at once: the topology (one pinned single-threaded runtime per core, `SO_REUSEPORT`, every task local) and the transport (GMF's accept loop and hyper glue instead of `tonic::transport::Server`). To separate them, a later run added `tonic-per-core`. It is tonic's unmodified server, run as one copy per core with GMF's topology. Its source is `examples/src/helloworld-tonic/per_core_server.rs`.
+
+That run landed on a different runner type (AMD EPYC 9V74, Azure), so its absolute numbers are not comparable with the tables above. Compare within the table.
+
+Requests/s (median of 3):
+
+| Server | 1 conn | 2 conn | 4 conn | 16 conn | 64 conn |
+|---|---|---|---|---|---|
+| tonic | 109,137 | 131,035 | 120,641 | 102,613 | 77,275 |
+| tonic-per-core | 125,184 | 162,240 | 195,008 | 173,517 | 116,204 |
+| gmf-tokio | 134,592 | 196,544 | 217,280 | 208,523 | 143,409 |
+
+Server CPU per request (µs), and the share of the tonic → GMF difference that the topology alone removes:
+
+| Server | 1 conn | 2 conn | 4 conn | 16 conn | 64 conn |
+|---|---|---|---|---|---|
+| tonic | 17.12 | 16.70 | 18.52 | 21.90 | 29.12 |
+| tonic-per-core | 6.89 | 6.94 | 11.53 | 12.97 | 19.35 |
+| gmf-tokio | 6.23 | 5.72 | 9.08 | 10.79 | 15.68 |
+| **explained by topology** | **94%** | **89%** | **74%** | **80%** | **73%** |
+
+Syscalls per request: tonic 1.25 (3,520 `futex`), tonic-per-core **0.63 (2 `futex`)**, gmf-tokio 0.62 (2 `futex`). tonic-per-core also issues the same number of `writev` calls as GMF (5,123 vs 5,162, against tonic's 14,025).
+
+So:
+
+- **The topology is most of the win.** Moving tonic's own server to one runtime per core removes the cross-core wake-ups and the write fragmentation completely, and with them three-quarters or more of the extra CPU per request. Its p99 under saturation is as good as GMF's (19.5 ms vs 20.3 ms at 64 connections; tonic 23.3 ms).
+- **GMF's transport is worth another 8–23% throughput** (1.1–1.2× tonic-per-core), from skipping tonic's per-request layers.
+- **tonic-per-core keeps everything tonic offers.** Because it is tonic's own server, it calls `poll_ready`, accepts tower layers through `Server::layer`, supports TLS, keepalive, graceful shutdown with GOAWAY and multiple services. GMF lacks all of these today. It also has the same one-connection-per-core limit (0.76 cores busy at 1 connection), because that comes from the topology.
 
 ## Where GMF is not faster
 
