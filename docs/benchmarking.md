@@ -1,5 +1,7 @@
 # Benchmarking
 
+> For measured results against tonic, tonic + tower and grpc-go, with the method and an explanation of the differences, see [Performance Report](performance.md). The setup below is the original single-connection benchmark; its limitations are described under [Results](#results).
+
 ## Docker (Recommended)
 
 The Docker environment ensures fair, reproducible comparisons across all frameworks.
@@ -27,7 +29,7 @@ docker run --platform linux/amd64 --rm \
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CONCURRENCY` | 200 | Concurrent gRPC connections |
+| `CONCURRENCY` | 200 | Concurrent requests in flight (ghz `-c`), all over one HTTP/2 connection |
 | `TOTAL` | 100000 | Total requests per benchmark |
 
 ### Frameworks Compared
@@ -58,6 +60,7 @@ ghz --insecure \
     --call helloworld.Greeter.SayHello \
     -d '{"name":"Test"}' \
     -c 200 \
+    --connections 4 \
     -n 100000 \
     0.0.0.0:50051
 ```
@@ -68,7 +71,8 @@ ghz --insecure \
 | `--proto` | Path to `.proto` file |
 | `--call` | Fully-qualified method name |
 | `-d` | Request payload (JSON) |
-| `-c` | Concurrent connections |
+| `-c` | Concurrent workers (requests in flight) |
+| `--connections` | HTTP/2 connections the workers share (default **1**: every request goes to one GMF core) |
 | `-n` | Total requests |
 
 ## Criterion Microbenchmarks
@@ -105,8 +109,14 @@ Results appear in the workflow's **Step Summary** and as downloadable artifacts.
 | GMF (tokio) | 15,763 | 7.99 ms | 7.53 ms | 45.39 ms |
 | Tonic (tokio) | 15,422 | 8.26 ms | 8.19 ms | 20.51 ms |
 
-On shared CI hardware, all three frameworks converge in throughput. The 2-core runner
-limits thread-per-core benefits, and noisy-neighbor effects dominate variance.
+On shared CI hardware, all three frameworks converge in throughput. These numbers have three
+known problems, found later:
+
+- ghz used its default of **one** connection, so GMF served all traffic from one core.
+- ghz itself was the bottleneck: on this hardware it cannot generate much more than this rate.
+- GMF did not set `TCP_NODELAY`, which caused the 45 ms p99 for GMF (tokio).
+
+See [Performance Report](performance.md) for a corrected comparison.
 
 ### Where GMF Shines
 
@@ -119,8 +129,9 @@ isolation:
 - **Core scaling**: Each GMF core runs an independent event loop with its own
   `SO_REUSEPORT` listener. There is zero cross-thread synchronization — no work-stealing
   scheduler, no shared task queues, no mutex contention. On an 8+ core machine, this
-  means near-linear throughput scaling, while tonic's work-stealing scheduler hits
-  contention on the shared run queue.
+  means no cross-core wake-ups or task migration, while tonic's work-stealing runtime
+  moves HTTP/2 stream tasks between workers and wakes parked threads with `futex`
+  (measured: 4,320 `futex` calls per 20,000 requests for tonic, 2 for GMF).
 
 - **io_uring (monoio)**: On Linux 5.6+, monoio uses io_uring for syscall batching and
   kernel-side polling. Multiple IO operations are submitted in a single syscall, and
