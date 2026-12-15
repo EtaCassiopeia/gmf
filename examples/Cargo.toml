@@ -30,6 +30,10 @@ name = "helloworld-tonic-server"
 path = "src/helloworld-tonic/server.rs"
 
 [[bin]]
+name = "helloworld-tonic-per-core-server"
+path = "src/helloworld-tonic/per_core_server.rs"
+
+[[bin]]
 name = "helloworld-tonic-client"
 path = "src/helloworld-tonic/client.rs"
 
@@ -53,7 +57,11 @@ tonic-prost = "0.14"
 prost = "0.14"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["limit", "load-shed"] }
+socket2 = { version = "0.5", features = ["all"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 tonic-prost-build = "0.14"

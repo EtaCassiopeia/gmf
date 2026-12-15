@@ -56,7 +56,8 @@ jobs:
           cargo build --release -p examples --bin helloworld-gmf-server
           cargo build --release -p examples --no-default-features --features gmf-tokio \
             --bin helloworld-gmf-tokio-server --bin helloworld-gmf-tower-server \
-            --bin helloworld-tonic-server --bin helloworld-tonic-tower-server
+            --bin helloworld-tonic-server --bin helloworld-tonic-tower-server \
+            --bin helloworld-tonic-per-core-server
 
       - name: Check the glommio backend still compiles
         run: cargo check -p gmf --no-default-features --features glommio-runtime

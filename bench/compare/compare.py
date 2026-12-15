@@ -37,6 +37,8 @@ def servers(server_cpus: str, cores: int) -> dict:
         "gmf-tokio": ([str(BIN / "helloworld-gmf-tokio-server")], gmf_env),
         "gmf-tokio-nagle": ([str(BIN / "helloworld-gmf-tokio-server")], {**gmf_env, "GMF_NODELAY": "0"}),
         "tonic": ([str(BIN / "helloworld-tonic-server")], {"TOKIO_WORKER_THREADS": str(cores)}),
+        # tonic's own server, one pinned current-thread runtime per core (GMF's topology).
+        "tonic-per-core": ([str(BIN / "helloworld-tonic-per-core-server")], {"GMF_CORES": str(cores)}),
         "tonic+tower": (
             [str(BIN / "helloworld-tonic-tower-server")],
             {"TOKIO_WORKER_THREADS": str(cores)},
