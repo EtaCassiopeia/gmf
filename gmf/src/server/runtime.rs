@@ -31,6 +31,9 @@ pub trait RuntimeTcpStream: Sized + 'static {
     type HyperIo: hyper::rt::Read + hyper::rt::Write + Unpin + 'static;
 
     fn into_hyper_io(self) -> Self::HyperIo;
+
+    /// Enable or disable Nagle's algorithm on this connection.
+    fn set_nodelay(&self, nodelay: bool) -> io::Result<()>;
 }
 
 /// Executor for spawning futures within the current thread's event loop.

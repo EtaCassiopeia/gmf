@@ -98,6 +98,10 @@ impl RuntimeTcpStream for MonoioStream {
         let compat = monoio_compat::StreamWrapper::new(self.0);
         monoio_compat::hyper::MonoioIo::new(compat)
     }
+
+    fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        self.0.set_nodelay(nodelay)
+    }
 }
 
 // -- Executor --
@@ -144,5 +148,58 @@ impl RuntimeSemaphore for MonoioSemaphore {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::{AsRawFd, RawFd};
+
+    use super::*;
+
+    /// Reads `TCP_NODELAY` from the kernel, not from any cached value in monoio.
+    fn kernel_nodelay(fd: RawFd) -> bool {
+        let mut value: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: `fd` is an open TCP socket owned by the caller for the duration of
+        // the call, and `value`/`len` point to correctly sized, writable storage.
+        let rc = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_NODELAY,
+                (&mut value as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(
+            rc,
+            0,
+            "getsockopt(TCP_NODELAY): {}",
+            io::Error::last_os_error()
+        );
+        value != 0
+    }
+
+    #[test]
+    fn set_nodelay_reaches_the_accepted_socket() {
+        let mut rt = monoio::RuntimeBuilder::<monoio::FusionDriver>::new()
+            .build()
+            .expect("build monoio runtime");
+        rt.block_on(async {
+            let listener = MonoioListener::bind("127.0.0.1:0".parse().expect("valid address"))
+                .await
+                .expect("bind");
+            let addr = listener.0.local_addr().expect("local address");
+            let _client = MonoioTcpStream::connect(addr).await.expect("connect");
+            let (stream, _) = listener.accept().await.expect("accept");
+            let fd = stream.0.as_raw_fd();
+
+            stream.set_nodelay(true).expect("enable TCP_NODELAY");
+            assert!(kernel_nodelay(fd));
+
+            stream.set_nodelay(false).expect("disable TCP_NODELAY");
+            assert!(!kernel_nodelay(fd));
+        });
     }
 }

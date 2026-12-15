@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 pub struct ServerConfig {
     pub addr: SocketAddr,
     pub max_connections: usize,
+    pub tcp_nodelay: bool,
     pub num_cores: Option<usize>,
 }
 
