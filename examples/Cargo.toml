@@ -57,7 +57,7 @@ tonic-prost = "0.14"
 prost = "0.14"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["limit", "load-shed"] }
-socket2 = { version = "0.5", features = ["all"] }
+socket2 = { version = "0.6", features = ["all"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -67,4 +67,4 @@ libc = "0.2"
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.8"
