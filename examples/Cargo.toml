@@ -7,9 +7,10 @@ publish = false
 version = "0.1.0"
 
 [features]
-default = ["gmf-monoio"]
+default = ["gmf-monoio", "gmf-per-core"]
 gmf-monoio = ["gmf/monoio-runtime"]
 gmf-tokio = ["gmf/tokio-runtime"]
+gmf-per-core = ["gmf/per-core"]
 
 [[bin]]
 name = "helloworld-gmf-server"
@@ -32,6 +33,7 @@ path = "src/helloworld-tonic/server.rs"
 [[bin]]
 name = "helloworld-tonic-per-core-server"
 path = "src/helloworld-tonic/per_core_server.rs"
+required-features = ["gmf-per-core"]
 
 [[bin]]
 name = "helloworld-tonic-client"
@@ -46,6 +48,10 @@ name = "helloworld-gmf-tower-server"
 path = "src/helloworld-tower/gmf_tower_server.rs"
 required-features = ["gmf-tokio"]
 
+[[test]]
+name = "per_core"
+required-features = ["gmf-per-core"]
+
 [[bench]]
 name = "benchmark"
 harness = false
@@ -57,11 +63,7 @@ tonic-prost = "0.14"
 prost = "0.14"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["limit", "load-shed"] }
-socket2 = { version = "0.6", features = ["all"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
 
 [build-dependencies]
 tonic-prost-build = "0.14"

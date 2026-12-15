@@ -3,7 +3,7 @@ name = "gmf"
 version = "2.0.0"
 edition = "2021"
 authors = ["Mohsen Zainalpour <zainalpour@gmail.com>"]
-description = "A runtime-agnostic, high-performance gRPC server framework using thread-per-core architecture."
+description = "Thread-per-core serving for tonic gRPC services: one pinned runtime and SO_REUSEPORT listener per core, with tonic and tower unchanged."
 license = "Apache-2.0"
 readme = "../README.md"
 repository = "https://github.com/EtaCassiopeia/gmf"
@@ -15,6 +15,16 @@ default = ["monoio-runtime"]
 monoio-runtime = ["dep:monoio", "dep:monoio-compat", "dep:libc"]
 glommio-runtime = ["dep:glommio", "dep:futures-lite"]
 tokio-runtime = ["dep:tokio", "dep:hyper-util", "dep:libc", "dep:socket2"]
+# Run tonic's own server once per core (gmf::per_core).
+per-core = [
+    "dep:tokio",
+    "tokio/time",
+    "dep:libc",
+    "dep:socket2",
+    "dep:futures-util",
+    "tonic/server",
+    "tonic/router",
+]
 
 [dependencies]
 tonic = { version = "0.14", default-features = false, features = ["codegen"] }
@@ -34,6 +44,9 @@ thiserror = "2"
 monoio = { version = "0.2", optional = true }
 monoio-compat = { version = "0.2", optional = true, features = ["hyper"] }
 
+# per-core runner
+futures-util = { version = "0.3", default-features = false, optional = true }
+
 # glommio runtime (Linux only)
 glommio = { version = "0.9", optional = true }
 futures-lite = { version = "2", optional = true }
@@ -43,3 +56,6 @@ tokio = { version = "1", optional = true, features = ["rt", "net", "sync", "macr
 hyper-util = { version = "0.1", optional = true, features = ["server-auto", "tokio"] }
 libc = { version = "0.2", optional = true }
 socket2 = { version = "0.6", optional = true, features = ["all"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros", "signal"] }
