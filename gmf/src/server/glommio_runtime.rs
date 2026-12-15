@@ -102,6 +102,10 @@ impl RuntimeTcpStream for GlommioStream {
     fn into_hyper_io(self) -> Self::HyperIo {
         HyperIo(self.0)
     }
+
+    fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        self.0.set_nodelay(nodelay).map_err(io::Error::from)
+    }
 }
 
 // -- Executor --

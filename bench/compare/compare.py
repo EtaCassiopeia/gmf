@@ -12,6 +12,7 @@ steal cycles from the server. Every server gets the same number of cores.
 
 import argparse
 import json
+import re
 import os
 import signal
 import socket
@@ -34,6 +35,7 @@ def servers(server_cpus: str, cores: int) -> dict:
     return {
         "gmf-monoio": ([str(BIN / "helloworld-gmf-server")], gmf_env),
         "gmf-tokio": ([str(BIN / "helloworld-gmf-tokio-server")], gmf_env),
+        "gmf-tokio-nagle": ([str(BIN / "helloworld-gmf-tokio-server")], {**gmf_env, "GMF_NODELAY": "0"}),
         "tonic": ([str(BIN / "helloworld-tonic-server")], {"TOKIO_WORKER_THREADS": str(cores)}),
         "tonic+tower": (
             [str(BIN / "helloworld-tonic-tower-server")],
@@ -44,7 +46,8 @@ def servers(server_cpus: str, cores: int) -> dict:
 
 
 class Server:
-    def __init__(self, name, argv, env, port, cpus, wrap=None, log_dir=Path("bench-results/logs")):
+    def __init__(self, name, argv, env, port, cpus, wrap=None, ready_log=None,
+                 log_dir=Path("bench-results/logs")):
         self.name, self.port = name, port
         log_dir.mkdir(parents=True, exist_ok=True)
         self.log_path = log_dir / f"{name}-{port}.log"
@@ -55,13 +58,21 @@ class Server:
         self.proc = subprocess.Popen(
             cmd, env=full_env, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True
         )
-        self._wait_listening()
+        self._wait_listening(ready_log)
 
-    def _wait_listening(self):
+    def _wait_listening(self, ready_log):
         deadline = time.time() + 15
         while time.time() < deadline:
             if self.proc.poll() is not None:
                 raise RuntimeError(f"{self.name} exited at startup, see {self.log_path}")
+            if ready_log:
+                # Wait for the server's own log line instead of connecting: a test
+                # connection would itself take one of the slots being measured.
+                if ready_log in self.log_path.read_text():
+                    time.sleep(0.3)
+                    return
+                time.sleep(0.1)
+                continue
             try:
                 with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
                     time.sleep(0.3)
@@ -98,6 +109,37 @@ def ghz(port, client_cpus, *args) -> dict:
         return json.loads(out.stdout)
     except json.JSONDecodeError:
         return {"error": (out.stdout + out.stderr)[-500:]}
+
+
+# One SayHello request as a gRPC message: 5-byte prefix (not compressed, length 7)
+# followed by the protobuf HelloRequest{name: "world"} = 0x0a 0x05 "world".
+GRPC_BODY = bytes([0, 0, 0, 0, 7, 0x0A, 0x05]) + b"world"
+
+
+def h2load(port, client_cpus, conns, in_flight, duration_s) -> dict:
+    """Throughput with h2load (C, nghttp2): far cheaper per request than ghz."""
+    body = Path("bench-results/sayhello.bin")
+    body.write_bytes(GRPC_BODY)
+    threads = min(len(client_cpus.split(",")), conns)
+    cmd = [
+        "taskset", "-c", client_cpus, "h2load",
+        "-D", str(duration_s), "--warm-up-time", "1",
+        "-c", str(conns), "-m", str(max(1, in_flight // conns)), "-t", str(threads),
+        "-d", str(body), "-H", "content-type: application/grpc", "-H", "te: trailers",
+        f"http://127.0.0.1:{port}/helloworld.Greeter/SayHello",
+    ]
+    out = subprocess.run(cmd, capture_output=True, text=True).stdout
+    rps = re.search(r"finished in [^,]+, ([\d.]+) req/s", out)
+    req = re.search(r"requests: (\d+) total, \d+ started, \d+ done, (\d+) succeeded, (\d+) failed", out)
+    if not (rps and req):
+        return {"rps": 0.0, "succeeded": 0, "failed": 0, "error": out[-500:]}
+    return {"rps": float(rps.group(1)), "succeeded": int(req.group(2)), "failed": int(req.group(3))}
+
+
+def cpu_seconds(pid: int) -> float:
+    """utime + stime of the whole process (all threads), from /proc."""
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
 
 def summarize(r: dict) -> dict:
@@ -138,8 +180,8 @@ def mode_probes(a, out):
     #    server never has more than one open and should accept all of them.
     limit, attempts = 20, 40
     for name, binary in [("gmf-tokio", "helloworld-gmf-tokio-server"), ("gmf-monoio", "helloworld-gmf-server")]:
-        s = Server(name, [str(BIN / binary)], {"GMF_CORES": "1", "GMF_MAX_CONN": str(limit)}, 51001,
-                   a.server_cpus.split(",")[0])
+        s = Server(name, [str(BIN / binary)], {"GMF_CORES": "1", "GMF_MAX_CONN": str(limit), "RUST_LOG": "info"}, 51001,
+                   a.server_cpus.split(",")[0], ready_log="accepting connections")
         outcome = []
         for _ in range(attempts):
             r = summarize(ghz(51001, a.client_cpus, "-n", 1, "-c", 1, "--connections", 1, "-t", "2s"))
@@ -169,18 +211,33 @@ def mode_sweep(a, out):
         for conns in [int(c) for c in a.connections.split(",")]:
             reps = []
             for _ in range(a.reps):
-                reps.append(summarize(ghz(port, a.client_cpus, "-z", a.duration, "-c", a.concurrency,
-                                          "--connections", conns)))
+                c0, t0 = cpu_seconds(s.proc.pid), time.time()
+                r = h2load(port, a.client_cpus, conns, a.concurrency, a.duration_s)
+                c1, t1 = cpu_seconds(s.proc.pid), time.time()
+                r["server_cores_busy"] = round((c1 - c0) / (t1 - t0), 2)
+                r["server_cpu_us_per_req"] = round((c1 - c0) * 1e6 / max(r["succeeded"], 1), 2)
+                reps.append(r)
             med = statistics.median(r["rps"] for r in reps)
-            entry["throughput"][conns] = {"median_rps": med, "runs": reps}
-            print(f"{name:12s} conns={conns:3d} median_rps={med:10.0f} "
-                  f"p99={reps[0]['p99_ms']} ok={reps[0]['ok']}/{reps[0]['total']}", flush=True)
+            # Latency percentiles under the same load shape, from ghz (h2load has none).
+            pct = summarize(ghz(port, a.client_cpus, "-z", f"{a.duration_s}s", "-c", a.concurrency,
+                                "--connections", conns))
+            entry["throughput"][conns] = {
+                "median_rps": med,
+                "median_cpu_us_per_req": statistics.median(r["server_cpu_us_per_req"] for r in reps),
+                "median_cores_busy": statistics.median(r["server_cores_busy"] for r in reps),
+                "runs": reps,
+                "ghz": pct,
+            }
+            print(f"{name:16s} conns={conns:3d} h2load_rps={med:10.0f} "
+                  f"cpu_us/req={entry['throughput'][conns]['median_cpu_us_per_req']} "
+                  f"cores={entry['throughput'][conns]['median_cores_busy']} "
+                  f"ghz_p50={pct['p50_ms']} ghz_p99={pct['p99_ms']}", flush=True)
             if not s.alive():
                 entry["crashed"] = True
                 break
         # Latency at a fixed, unsaturated rate: what one request costs when nothing queues.
         if s.alive():
-            entry["latency"] = summarize(ghz(port, a.client_cpus, "-z", a.duration, "--rps", a.latency_rps,
+            entry["latency"] = summarize(ghz(port, a.client_cpus, "-z", f"{a.duration_s}s", "--rps", a.latency_rps,
                                              "-c", 16, "--connections", 4))
             print(f"{name:12s} latency@{a.latency_rps}rps {entry['latency']}", flush=True)
         s.stop()
@@ -220,7 +277,7 @@ def main():
     p.add_argument("--client-cpus", default="2,3")
     p.add_argument("--connections", default="1,2,4,16,64")
     p.add_argument("--concurrency", type=int, default=128)
-    p.add_argument("--duration", default="8s")
+    p.add_argument("--duration-s", type=int, default=8)
     p.add_argument("--reps", type=int, default=3)
     p.add_argument("--latency-rps", type=int, default=5000)
     p.add_argument("--only", default="")

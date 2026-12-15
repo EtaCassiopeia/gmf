@@ -98,6 +98,10 @@ impl RuntimeTcpStream for MonoioStream {
         let compat = monoio_compat::StreamWrapper::new(self.0);
         monoio_compat::hyper::MonoioIo::new(compat)
     }
+
+    fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        self.0.set_nodelay(nodelay)
+    }
 }
 
 // -- Executor --

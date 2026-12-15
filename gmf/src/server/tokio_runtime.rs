@@ -111,6 +111,10 @@ impl RuntimeTcpStream for TokioStream {
     fn into_hyper_io(self) -> Self::HyperIo {
         hyper_util::rt::TokioIo::new(self.0)
     }
+
+    fn set_nodelay(&self, nodelay: bool) -> io::Result<()> {
+        self.0.set_nodelay(nodelay)
+    }
 }
 
 // -- Executor --

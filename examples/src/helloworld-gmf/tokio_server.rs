@@ -40,6 +40,10 @@ fn main() {
     if let Some(cores) = env_usize("GMF_CORES") {
         builder = builder.num_cores(cores);
     }
+    // GMF_NODELAY=0 turns Nagle's algorithm back on, for before/after comparisons.
+    if std::env::var("GMF_NODELAY").as_deref() == Ok("0") {
+        builder = builder.tcp_nodelay(false);
+    }
 
     builder
         .build()

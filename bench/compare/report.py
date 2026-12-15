@@ -43,14 +43,23 @@ def main(d: Path) -> str:
         conns = sorted({int(c) for e in sweep.values() for c in e["throughput"]})
         header = "| Server | " + " | ".join(f"{c} conn" for c in conns) + " |"
         rule = "|---|" + "---|" * len(conns)
-        out += ["## Throughput (median RPS) vs client HTTP/2 connections", "", header, rule]
-        for name, e in sweep.items():
-            cells = [fmt(e["throughput"].get(str(c), {}).get("median_rps")) for c in conns]
-            out.append(f"| {name}{' (crashed)' if e['crashed'] else ''} | " + " | ".join(cells) + " |")
-        out += ["", "## Tail latency under saturation (first run, p99 ms)", "", header, rule]
-        for name, e in sweep.items():
-            cells = [fmt((e["throughput"].get(str(c), {}).get("runs") or [{}])[0].get("p99_ms")) for c in conns]
-            out.append(f"| {name} | " + " | ".join(cells) + " |")
+        def row(name, e, get):
+            cells = [fmt(get(e["throughput"].get(str(c)) or {})) for c in conns]
+            return f"| {name}{' (crashed)' if e['crashed'] else ''} | " + " | ".join(cells) + " |"
+
+        tables = [
+            ("Throughput: median requests/s (h2load)", lambda t: t.get("median_rps")),
+            ("Server CPU per request: median microseconds (utime+stime / requests)",
+             lambda t: t.get("median_cpu_us_per_req")),
+            ("Server cores busy during the run (of 2)", lambda t: t.get("median_cores_busy")),
+            ("Median latency under saturation, ms (ghz, same in-flight count)",
+             lambda t: (t.get("ghz") or {}).get("p50_ms")),
+            ("p99 latency under saturation, ms (ghz)", lambda t: (t.get("ghz") or {}).get("p99_ms")),
+        ]
+        for title, get in tables:
+            out += [f"## {title} vs client HTTP/2 connections", "", header, rule]
+            out += [row(name, e, get) for name, e in sweep.items()]
+            out.append("")
         out += ["", "## Latency at a fixed unsaturated rate", "",
                 "| Server | achieved RPS | p50 ms | p90 ms | p99 ms | OK / total |", "|---|---|---|---|---|---|"]
         for name, e in sweep.items():

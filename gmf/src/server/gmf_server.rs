@@ -26,6 +26,7 @@ pub struct GmfServerBuilder<R: Runtime> {
     addr: SocketAddr,
     max_connections: usize,
     num_cores: Option<usize>,
+    tcp_nodelay: bool,
     _runtime: PhantomData<R>,
 }
 
@@ -35,6 +36,7 @@ impl<R: Runtime> GmfServer<R> {
             addr: ([0, 0, 0, 0], 50051).into(),
             max_connections: 10240,
             num_cores: None,
+            tcp_nodelay: true,
             _runtime: PhantomData,
         }
     }
@@ -60,6 +62,7 @@ impl<R: Runtime> GmfServer<R> {
     {
         let addr = self.config.addr;
         let max_conns = self.config.max_connections;
+        let nodelay = self.config.tcp_nodelay;
         let cores = self.config.effective_cores();
         let shutdown = Arc::new(AtomicBool::new(false));
 
@@ -75,7 +78,9 @@ impl<R: Runtime> GmfServer<R> {
         R::run_multi_core(cores, move |cpu| {
             let service = hyper_svc.clone();
             let shutdown = shutdown.clone();
-            async move { accept_loop::<R, _, RespBd>(addr, max_conns, cpu, service, shutdown).await }
+            async move {
+                accept_loop::<R, _, RespBd>(addr, max_conns, nodelay, cpu, service, shutdown).await
+            }
         })
     }
 
@@ -102,6 +107,7 @@ impl<R: Runtime> GmfServer<R> {
     {
         let addr = self.config.addr;
         let max_conns = self.config.max_connections;
+        let nodelay = self.config.tcp_nodelay;
         let cores = self.config.effective_cores();
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_for_signal = shutdown.clone();
@@ -126,7 +132,9 @@ impl<R: Runtime> GmfServer<R> {
         R::run_multi_core(cores, move |cpu| {
             let service = hyper_svc.clone();
             let shutdown = shutdown.clone();
-            async move { accept_loop::<R, _, RespBd>(addr, max_conns, cpu, service, shutdown).await }
+            async move {
+                accept_loop::<R, _, RespBd>(addr, max_conns, nodelay, cpu, service, shutdown).await
+            }
         })
     }
 }
@@ -189,6 +197,15 @@ impl<R: Runtime> GmfServerBuilder<R> {
         self
     }
 
+    /// Set `TCP_NODELAY` on accepted connections (default `true`, as in tonic).
+    ///
+    /// With Nagle's algorithm left on, a small response written while an earlier
+    /// segment is unacknowledged waits for the peer's delayed ACK (~40 ms on Linux).
+    pub fn tcp_nodelay(mut self, enabled: bool) -> Self {
+        self.tcp_nodelay = enabled;
+        self
+    }
+
     pub fn num_cores(mut self, n: usize) -> Self {
         self.num_cores = Some(n);
         self
@@ -199,6 +216,7 @@ impl<R: Runtime> GmfServerBuilder<R> {
             config: ServerConfig {
                 addr: self.addr,
                 max_connections: self.max_connections,
+                tcp_nodelay: self.tcp_nodelay,
                 num_cores: self.num_cores,
             },
             _runtime: PhantomData,
@@ -210,6 +228,7 @@ impl<R: Runtime> GmfServerBuilder<R> {
 async fn accept_loop<R, S, RespBd>(
     addr: SocketAddr,
     max_connections: usize,
+    tcp_nodelay: bool,
     cpu: usize,
     service: S,
     shutdown: Arc<AtomicBool>,
@@ -252,6 +271,10 @@ where
             tracing::warn!(cpu = cpu, peer = %peer_addr, "max connections reached, dropping");
             drop(stream);
             continue;
+        }
+
+        if let Err(e) = stream.set_nodelay(tcp_nodelay) {
+            tracing::warn!(cpu = cpu, peer = %peer_addr, error = %e, "failed to set TCP_NODELAY");
         }
 
         tracing::debug!(cpu = cpu, peer = %peer_addr, "accepted connection");

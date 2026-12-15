@@ -10,8 +10,8 @@ on:
         default: '1,2,4,16,64'
         type: string
       duration:
-        description: 'Duration of each measured run'
-        default: '8s'
+        description: 'Seconds per measured run'
+        default: '8'
         type: string
       reps:
         description: 'Repetitions per data point (median is reported)'
@@ -36,7 +36,7 @@ jobs:
 
       - name: Install protoc, strace, ghz
         run: |
-          sudo apt-get update && sudo apt-get install -y protobuf-compiler strace
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler strace nghttp2-client
           curl -sSL https://github.com/bojand/ghz/releases/download/v0.121.0/ghz-linux-x86_64.tar.gz \
             | sudo tar xz -C /usr/local/bin ghz
 
@@ -56,6 +56,9 @@ jobs:
             --bin helloworld-gmf-tokio-server --bin helloworld-gmf-tower-server \
             --bin helloworld-tonic-server --bin helloworld-tonic-tower-server
 
+      - name: Check the glommio backend still compiles
+        run: cargo check -p gmf --no-default-features --features glommio-runtime
+
       - name: Build grpc-go server
         run: |
           git clone --depth 1 --branch v1.67.1 https://github.com/grpc/grpc-go /tmp/grpc-go
@@ -74,6 +77,7 @@ jobs:
             echo "io_uring_disabled sysctl: $(cat /proc/sys/kernel/io_uring_disabled 2>/dev/null || echo n/a)"
             echo "rustc:        $(rustc --version)"
             echo "go:           $(go version)"
+            echo "h2load:       $(h2load --version | head -1)"
             echo "server cpus:  0,1   client (ghz) cpus: 2,3"
           } | tee bench-results/env.txt
 
@@ -85,7 +89,7 @@ jobs:
         run: |
           python3 bench/compare/compare.py sweep \
             --connections "${{ inputs.connections || '1,2,4,16,64' }}" \
-            --duration "${{ inputs.duration || '8s' }}" \
+            --duration-s "${{ inputs.duration || '8' }}" \
             --reps "${{ inputs.reps || '3' }}"
 
       - name: Syscall profile
