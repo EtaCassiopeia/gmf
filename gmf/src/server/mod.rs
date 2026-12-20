@@ -1,3 +1,4 @@
+pub(crate) mod catch_panic;
 pub mod config;
 pub mod error;
 pub mod gmf_server;

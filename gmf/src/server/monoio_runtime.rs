@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use monoio::net::{TcpListener as MonoioTcpListener, TcpStream as MonoioTcpStream};
 
+use crate::server::catch_panic::{self, CatchUnwind};
 use crate::server::error::GmfError;
 use crate::server::runtime::{
     Runtime, RuntimeExecutor, RuntimeSemaphore, RuntimeTcpListener, RuntimeTcpStream,
@@ -111,7 +112,7 @@ pub struct MonoioExec;
 
 impl RuntimeExecutor for MonoioExec {
     fn spawn<F: Future<Output = ()> + 'static>(&self, fut: F) {
-        monoio::spawn(fut);
+        spawn_panic_safe(fut);
     }
 }
 
@@ -121,10 +122,25 @@ where
     F::Output: 'static,
 {
     fn execute(&self, fut: F) {
-        monoio::spawn(async move {
+        // hyper spawns each in-flight request's handler through this executor, so a
+        // panicking handler surfaces here. Catching at the spawn point keeps the
+        // panic from unwinding the core thread.
+        spawn_panic_safe(async move {
             fut.await;
         });
     }
+}
+
+/// Spawn a task that contains its panic instead of unwinding the core thread.
+fn spawn_panic_safe<F: Future + 'static>(fut: F) {
+    monoio::spawn(async move {
+        if let Err(payload) = CatchUnwind::new(fut).await {
+            tracing::error!(
+                panic = catch_panic::panic_message(payload.as_ref()),
+                "task panicked, core continues"
+            );
+        }
+    });
 }
 
 // -- Semaphore --
@@ -200,6 +216,47 @@ mod tests {
 
             stream.set_nodelay(false).expect("disable TCP_NODELAY");
             assert!(!kernel_nodelay(fd));
+        });
+    }
+
+    #[test]
+    fn panicking_handler_does_not_kill_the_core() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        let mut rt = monoio::RuntimeBuilder::<monoio::FusionDriver>::new()
+            .enable_timer()
+            .build()
+            .expect("build monoio runtime");
+
+        rt.block_on(async {
+            let executed = Rc::new(Cell::new(false));
+            let exec = MonoioExec;
+
+            // hyper spawns every in-flight request's handler through the executor
+            // passed to `serve_connection`; drive that exact path with a handler
+            // that panics.
+            hyper::rt::Executor::execute(&exec, async { panic!("handler panic") });
+
+            // A task spawned after the panic must still run, which proves the core
+            // thread survived instead of being unwound by the panic.
+            let executed_by_task = executed.clone();
+            RuntimeExecutor::spawn(&exec, async move {
+                executed_by_task.set(true);
+            });
+
+            for _ in 0..100 {
+                if executed.get() {
+                    break;
+                }
+                monoio::time::sleep(Duration::from_millis(1)).await;
+            }
+
+            assert!(
+                executed.get(),
+                "core thread stopped after a handler panicked"
+            );
         });
     }
 }
