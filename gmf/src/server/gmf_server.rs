@@ -9,6 +9,7 @@ use http_body::Body as HttpBody;
 use hyper::body::Incoming;
 use hyper::rt::bounds::Http2ServerConnExec;
 
+use crate::server::catch_panic::{self, CatchUnwind};
 use crate::server::config::ServerConfig;
 use crate::server::error::GmfError;
 use crate::server::runtime::{
@@ -163,7 +164,7 @@ where
 }
 
 /// Minimal block_on for the shutdown signal thread.
-fn block_on_simple<F: Future>(fut: F) -> F::Output {
+pub(crate) fn block_on_simple<F: Future>(fut: F) -> F::Output {
     use std::pin::pin;
     use std::task::{Context, Poll, Wake, Waker};
 
@@ -286,8 +287,17 @@ where
         executor.spawn(async move {
             let conn = hyper::server::conn::http2::Builder::new(exec).serve_connection(io, svc);
 
-            if let Err(e) = conn.await {
-                tracing::debug!(peer = %peer_addr, error = %e, "connection closed");
+            // A panicking handler must close only its own connection. monoio does not
+            // catch panics in tasks, so contain the unwind here instead of letting it
+            // tear down the core thread and every connection on it.
+            match CatchUnwind::new(conn).await {
+                Ok(Ok(())) => tracing::debug!(peer = %peer_addr, "connection closed"),
+                Ok(Err(e)) => tracing::debug!(peer = %peer_addr, error = %e, "connection closed"),
+                Err(payload) => tracing::error!(
+                    peer = %peer_addr,
+                    panic = catch_panic::panic_message(payload.as_ref()),
+                    "connection handler panicked, closing only this connection"
+                ),
             }
         });
     }
